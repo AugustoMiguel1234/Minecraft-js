@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Minecraft JS - Inventário e Árvores</title>
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+<style>
+    html,body{margin:0;overflow:hidden;background:#000;font-family:Arial;user-select:none;touch-action:none}
+    #hud{position:fixed;inset:0;pointer-events:none}
+    #crosshair{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:#fff;font-size:20px}
+    #inventory-ui{position:fixed;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.5);padding:10px;display:flex;gap:10px;color:white;pointer-events:auto;border-radius:10px}
+    .inv-slot{width:50px;height:50px;border:2px solid #777;display:flex;flex-direction:column;align-items:center;font-size:12px;background:rgba(255,255,255,0.1)}
+    .inv-slot.active{border-color:yellow;background:rgba(255,255,0,0.2)}
+    #menu{position:fixed;inset:0;background:rgba(0,0,0,0.9);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:20;color:white}
+    button{padding:15px 30px;font-size:18px;margin:10px;cursor:pointer;background:#555;color:white;border:none;border-radius:5px}
+    #mobile-controls{position:fixed;bottom:20px;left:20px;display:none;width:100%;pointer-events:none}
+    .btn{width:55px;height:55px;background:rgba(255,255,255,0.2);border-radius:10px;pointer-events:auto;display:flex;align-items:center;justify-content:center;color:white;font-weight:bold}
+    #action-buttons{position:fixed;bottom:40px;right:20px;display:none;flex-direction:column;gap:10px}
+    .action-btn{width:70px;height:70px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;border:2px solid white;pointer-events:auto;font-weight:bold}
+    #atk-btn{background:rgba(255,0,0,0.3)}
+    #brk-btn{background:rgba(100,100,100,0.5)}
+    #plc-btn{background:rgba(0,255,0,0.3)}
+</style>
+</head>
+<body>
+
+<div id="menu">
+    <h1>Minecraft JS - Build Update</h1>
+    <p>PC: Esq: Atacar | Dir: Quebrar/Colocar | 1-9: Escolher Item</p>
+    <button onclick="start('pc')">Jogar no PC</button>
+    <button onclick="start('mobile')">Jogar no Celular</button>
+</div>
+
+<div id="hud">
+    <div id="crosshair">+</div>
+    <div id="inventory-ui">
+        <div id="slot-0" class="inv-slot active">Grass<br><span id="count-0">0</span></div>
+        <div id="slot-1" class="inv-slot">Dirt<br><span id="count-1">0</span></div>
+        <div id="slot-2" class="inv-slot">Wood<br><span id="count-2">0</span></div>
+        <div id="slot-3" class="inv-slot">Leaf<br><span id="count-3">0</span></div>
+    </div>
+</div>
+
+<div id="mobile-controls">
+    <div class="btn" style="position:absolute;bottom:130px;left:65px" id="up">W</div>
+    <div class="btn" style="position:absolute;bottom:70px;left:10px" id="left">A</div>
+    <div class="btn" style="position:absolute;bottom:70px;left:120px" id="right">D</div>
+    <div class="btn" style="position:absolute;bottom:10px;left:65px" id="down">S</div>
+    <div class="btn" style="position:absolute;bottom:70px;left:65px" id="jump">J</div>
+</div>
+
+<div id="action-buttons">
+    <div class="action-btn" id="atk-btn">ATK</div>
+    <div class="action-btn" id="brk-btn">BRK</div>
+    <div class="action-btn" id="plc-btn">PLC</div>
+</div>
+
+<script>
+let scene, camera, renderer, hand;
+let keys = {}, velY = 0, onGround = false;
+let entities = [], worldBlocks = [];
+let isMobile = false, isAttacking = false;
+let selectedSlot = 0;
+let inventory = [10, 10, 10, 10]; // Quantidades iniciais
+
+const blockTypes = [
+    { name: 'Grass', color: 0x44aa44 },
+    { name: 'Dirt', color: 0x8b4513 },
+    { name: 'Wood', color: 0x5d2906 },
+    { name: 'Leaf', color: 0x225522 }
+];
+
+const speed = 0.08, gravity = 0.006;
+
+function start(mode) {
+    isMobile = mode === 'mobile';
+    document.getElementById("menu").style.display = "none";
+    if(isMobile) {
+        document.getElementById("mobile-controls").style.display = "block";
+        document.getElementById("action-buttons").style.display = "flex";
+    }
+    init();
+}
+
+function init() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb);
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+    camera.rotation.order = "YXZ";
+    
+    renderer = new THREE.WebGLRenderer({antialias: true});
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const sun = new THREE.DirectionalLight(0xffffff, 1);
+    sun.position.set(10, 50, 10);
+    scene.add(sun, new THREE.AmbientLight(0xaaaaaa));
+
+    hand = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.6), new THREE.MeshLambertMaterial({color: 0xe0ac69}));
+    camera.add(hand);
+    hand.position.set(0.4, -0.4, -0.5);
+    scene.add(camera);
+
+    createWorld();
+    updateInvUI();
+    setupInputs();
+    animate();
+}
+
+function createBlock(x, y, z, typeIdx) {
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshLambertMaterial({color: blockTypes[typeIdx].color});
+    const block = new THREE.Mesh(geo, mat);
+    block.position.set(x, y, z);
+    block.userData = { typeIdx: typeIdx };
+    scene.add(block);
+    worldBlocks.push(block);
+}
+
+function createWorld() {
+    // Chão
+    for(let x=-15; x<15; x++) {
+        for(let z=-15; z<15; z++) {
+            createBlock(x, 0, z, 1);
+            createBlock(x, 1, z, 0);
+            
+            // Gerar Árvore Aleatória
+            if(Math.random() < 0.02 && (x > 3 || x < -3)) {
+                let tx = x, tz = z;
+                for(let h=2; h<5; h++) createBlock(tx, h, tz, 2); // Tronco
+                for(let lx=-1; lx<=1; lx++) {
+                    for(let lz=-1; lz<=1; lz++) {
+                        for(let ly=4; ly<6; ly++) createBlock(tx+lx, ly, tz+lz, 3); // Folhas
+                    }
+                }
+            }
+        }
+    }
+    camera.position.set(0, 5, 5);
+}
+
+function performAction(action) {
+    if(isAttacking) return;
+    isAttacking = true;
+    hand.position.z -= 0.3;
+
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(0,0), camera);
+
+    if (action === 'break') {
+        const hits = ray.intersectObjects(worldBlocks);
+        if(hits.length > 0 && hits[0].distance < 4) {
+            const block = hits[0].object;
+            const typeIdx = block.userData.typeIdx;
+            inventory[typeIdx]++;
+            scene.remove(block);
+            worldBlocks = worldBlocks.filter(b => b !== block);
+            updateInvUI();
+        }
+    } else if (action === 'place') {
+        if(inventory[selectedSlot] > 0) {
+            const hits = ray.intersectObjects(worldBlocks);
+            if(hits.length > 0 && hits[0].distance < 4) {
+                const pos = hits[0].object.position.clone();
+                const normal = hits[0].face.normal;
+                pos.add(normal); // Coloca o bloco na face clicada
+                createBlock(pos.x, pos.y, pos.z, selectedSlot);
+                inventory[selectedSlot]--;
+                updateInvUI();
+            }
+        }
+    } else if (action === 'attack') {
+        const hits = ray.intersectObjects(entities, true);
+        if(hits.length > 0 && hits[0].distance < 3.5) {
+            let victim = hits[0].object;
+            while(victim.parent !== scene) victim = victim.parent;
+            scene.remove(victim);
+            entities = entities.filter(e => e !== victim);
+        }
+    }
+
+    setTimeout(() => { hand.position.z += 0.3; isAttacking = false; }, 150);
+}
+
+function updateInvUI() {
+    for(let i=0; i<4; i++) {
+        document.getElementById(`count-${i}`).innerText = inventory[i];
+        document.getElementById(`slot-${i}`).className = "inv-slot" + (selectedSlot === i ? " active" : "");
+    }
+}
+
+function setupInputs() {
+    if(!isMobile) {
+        document.addEventListener("keydown", e => {
+            keys[e.key.toLowerCase()] = true;
+            if(e.key >= '1' && e.key <= '4') { selectedSlot = parseInt(e.key)-1; updateInvUI(); }
+        });
+        document.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+        renderer.domElement.oncontextmenu = (e) => e.preventDefault();
+        renderer.domElement.onmousedown = (e) => {
+            if(!document.pointerLockElement) { renderer.domElement.requestPointerLock(); return; }
+            if(e.button === 0) performAction(keys.shift ? 'place' : 'attack'); 
+            if(e.button === 2) performAction('break');
+            if(e.button === 1) performAction('place');
+        };
+        // Scroll para mudar bloco
+        document.addEventListener("wheel", e => {
+            selectedSlot = (selectedSlot + (e.deltaY > 0 ? 1 : -1) + 4) % 4;
+            updateInvUI();
+        });
+        document.addEventListener("mousemove", e => {
+            if(document.pointerLockElement) {
+                camera.rotation.y -= e.movementX * 0.002;
+                camera.rotation.x -= e.movementY * 0.002;
+                camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x));
+            }
+        });
+    } else {
+        const bind = (id, k) => {
+            const el = document.getElementById(id);
+            el.ontouchstart = (e) => { e.preventDefault(); keys[k] = true; };
+            el.ontouchend = (e) => { e.preventDefault(); keys[k] = false; };
+        };
+        bind("up","w"); bind("down","s"); bind("left","a"); bind("right","d"); bind("jump"," ");
+        document.getElementById("atk-btn").ontouchstart = () => performAction('attack');
+        document.getElementById("brk-btn").ontouchstart = () => performAction('break');
+        document.getElementById("plc-btn").ontouchstart = () => performAction('place');
+        document.querySelectorAll(".inv-slot").forEach((s, i) => {
+            s.onclick = () => { selectedSlot = i; updateInvUI(); };
+        });
+    }
+}
+
+function updatePhysics() {
+    let oldPos = camera.position.clone();
+    let dx=0, dz=0;
+    if(keys.w) dz-=1; if(keys.s) dz+=1;
+    if(keys.a) dx-=1; if(keys.d) dx+=1;
+    if(dx!==0 || dz!==0) {
+        const dir = new THREE.Vector3(dx, 0, dz).normalize();
+        dir.applyAxisAngle(new THREE.Vector3(0,1,0), camera.rotation.y);
+        camera.position.addScaledVector(dir, speed);
+        // Colisão simples
+        const wallRay = new THREE.Raycaster(camera.position, dir, 0, 0.5);
+        if(wallRay.intersectObjects(worldBlocks).length > 0) camera.position.copy(oldPos);
+    }
+
+    velY -= gravity;
+    camera.position.y += velY;
+
+    const pRay = new THREE.Raycaster(camera.position, new THREE.Vector3(0,-1,0));
+    const pHits = pRay.intersectObjects(worldBlocks);
+    if(pHits.length > 0 && pHits[0].distance < 1.6) {
+        camera.position.y += (1.6 - pHits[0].distance);
+        velY = 0; onGround = true;
+    } else { onGround = false; }
+    if(keys[" "] && onGround) { velY = 0.12; onGround = false; }
+}
+
+function animate() {
+    requestAnimationFrame(animate);
+    updatePhysics();
+    renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
